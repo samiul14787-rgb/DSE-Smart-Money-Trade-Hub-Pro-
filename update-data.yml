@@ -1,0 +1,66 @@
+name: Update DSE EOD CSV
+'on':
+  schedule:
+    - cron: '5 9 * * 0-4'
+    - cron: '5 10 * * 0-4'
+    - cron: '5 11 * * 0-4'
+    - cron: '5 12 * * 0-4'
+  workflow_dispatch:
+    inputs:
+      batch_index:
+        description: Batch number (0 to 3)
+        required: true
+        default: '0'
+        type: choice
+        options: ['0', '1', '2', '3']
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: dse-eod-update
+  cancel-in-progress: false
+jobs:
+  update-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Choose batch
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            BATCH="${{ inputs.batch_index }}"
+          else
+            case "${{ github.event.schedule }}" in
+              '5 9 * * 0-4') BATCH=0 ;;
+              '5 10 * * 0-4') BATCH=1 ;;
+              '5 11 * * 0-4') BATCH=2 ;;
+              '5 12 * * 0-4') BATCH=3 ;;
+              *) echo 'Unknown schedule'; exit 1 ;;
+            esac
+          fi
+          echo "BATCH=$BATCH" >> "$GITHUB_ENV"
+      - name: Extract website package
+        run: |
+          mkdir -p extracted
+          unzip -q DSE-Smart-Money-Trade-Hub.zip -d extracted
+      - name: Fetch StockChartBD OHLCV batch
+        run: python extracted/dse-smart-money-trade-hub/scripts/fetch_dse_data.py --batch "$BATCH" --batches 4 --output data/dse_ohlcv.csv
+      - name: Save CSV to repository
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add data/dse_ohlcv.csv data/update-status.json
+          git diff --cached --quiet || git commit -m "Update DSE EOD CSV batch $BATCH"
+          git push
+      - name: Prepare Pages site
+        run: |
+          mkdir -p site/data
+          cp -R extracted/dse-smart-money-trade-hub/. site/
+          cp data/dse_ohlcv.csv site/data/dse_ohlcv.csv
+          cp data/update-status.json site/data/update-status.json
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - uses: actions/deploy-pages@v4
